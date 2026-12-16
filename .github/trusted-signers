@@ -14,12 +14,9 @@
 #
 # PGP-signed tags are verified via the GPG backend after
 # `.github/trusted-signers.asc` is imported into the runner keyring.
-# That file holds the RSA key `82DE44111B30F91F55BCEB1F414687A3CD7E65B9`
-# (long ID `414687A3CD7E65B9`) and the Ed25519 key
-# `C45BC7D2FF939BE4E68BE2444CC61D0BC2EBC674` (long ID
-# `4CC61D0BC2EBC674`), which signs the tags after v1.2.1. The Ed25519
-# key expires on 2028-06-23: export it into the `.asc` again when its
-# expiry is extended.
+# That file holds the maintainer's RSA key
+# `82DE44111B30F91F55BCEB1F414687A3CD7E65B9` (long ID
+# `414687A3CD7E65B9`), which signs the tags after v1.2.1.
 # `git verify-tag` auto-detects which backend the tag used.
 #
 # The SSH entry below (ED25519) signed the tags up to v1.2.1. It stays
