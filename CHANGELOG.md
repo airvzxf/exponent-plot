@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Release tags are signed with the maintainer's RSA PGP key** `82DE44111B30F91F55BCEB1F414687A3CD7E65B9`. `.github/trusted-signers.asc` holds only that key: the Ed25519 key it held before is retired, and no tag was signed with it.
+- **Release tags must be PGP-signed.** SSH signature verification and `.github/trusted-signers` have been removed from `release.yml`.
 
 ## [1.2.1] - 2026-11-24
 

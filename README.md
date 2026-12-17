@@ -93,7 +93,11 @@ Producción se publica en cuanto un PR llega a `main`, y el navegador guarda JS 
    git push origin vX.Y.Z
    ```
 
-El workflow `release.yml` comprueba que la etiqueta esté firmada por una clave de `.github/trusted-signers` (SSH) o de `.github/trusted-signers.asc` (PGP), que apunte a un commit de `main` y que la versión y el CHANGELOG coincidan; después vuelve a pasar lint y pruebas, publica el sitio como `exponent-plot-X.Y.Z.tar.gz` con su procedencia (`gh attestation verify`) y verifica que producción sirva exactamente esos archivos.
+El workflow `release.yml` comprueba que la etiqueta esté firmada con PGP por una clave de `.github/trusted-signers.asc` (leída desde `main`), que apunte a un commit de `main` y que la versión y el CHANGELOG coincidan; después vuelve a pasar lint y pruebas, publica el sitio como `exponent-plot-X.Y.Z.tar.gz` con su procedencia (`gh attestation verify`) y verifica que producción sirva exactamente esos archivos. Para verificar una etiqueta localmente con paridad respecto al CI:
+
+```bash
+GNUPGHOME=$(mktemp -d) sh -c 'gpg --import .github/trusted-signers.asc && git -c gpg.format=openpgp verify-tag --raw vX.Y.Z'
+```
 
 ## Licencia
 

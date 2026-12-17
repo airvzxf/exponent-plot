@@ -28,7 +28,7 @@ name: Release
 # * `verify-tag-reachability` and `verify-tag-signature` run in
 #   parallel and gate `build`: the tag must point at a commit of main
 #   whose package.json version and CHANGELOG.md match the tag, and it
-#   must be signed by a key in .github/trusted-signers(.asc) on main.
+#   must be PGP-signed by a key in .github/trusted-signers.asc on main.
 # * `build` checks out the immutable commit SHA the verify jobs
 #   approved, so moving the tag mid-run cannot redirect the build.
 # * `publish` is the only job with `contents: write`.
@@ -199,6 +199,10 @@ jobs:
           } >&2
           exit 1
 
+  # The allow-list is read from origin/main, not from the tagged tree,
+  # so removing a key on main revokes it for every later release. Only
+  # PGP-signed tags signed by a key in .github/trusted-signers.asc are
+  # accepted.
   verify-tag-signature:
     name: 'Verify · tag is signed by a trusted signer'
     runs-on: ubuntu-latest
@@ -216,63 +220,37 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # The allow-list comes from origin/main, not from the tagged
-      # commit, so a tag cannot bring its own signer.
-      - name: Fetch allow-list from origin/main
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --depth=1 origin main
-          mkdir -p "$RUNNER_TEMP/trusted"
-          git show "origin/main:.github/trusted-signers" \
-            > "$RUNNER_TEMP/trusted/allowed_signers"
-          if git show "origin/main:.github/trusted-signers.asc" \
-              > "$RUNNER_TEMP/trusted/allowed_signers.asc" 2>/dev/null; then
-            echo "PGP allow-list fetched"
-          else
-            echo "PGP allow-list absent on origin/main (acceptable only if the tag is not PGP-signed)"
-            rm -f "$RUNNER_TEMP/trusted/allowed_signers.asc"
-          fi
-          test -s "$RUNNER_TEMP/trusted/allowed_signers" \
-            || { echo "ERROR: empty .github/trusted-signers on origin/main"; exit 1; }
-
-      - name: Configure git to use the trusted signers file
-        run: |
-          set -euo pipefail
-          git config gpg.format ssh
-          git config gpg.ssh.allowedsignersfile "$RUNNER_TEMP/trusted/allowed_signers"
-
-      # The signature starts at the last line that is exactly a BEGIN
-      # marker, so a tag message that quotes one is not mistaken for it.
-      - name: Import GPG allow-list if the tag is PGP-signed
-        env:
-          TAG: ${{ needs.validate-tag-input.outputs.tag }}
-        run: |
-          set -euo pipefail
-          SIG=lightweight
-          if [ "$(git cat-file -t "refs/tags/$TAG" 2>/dev/null || true)" = tag ]; then
-            OBJ="$(git cat-file tag "refs/tags/$TAG")"
-            SIG="$(printf '%s\n' "$OBJ" | awk '
-              $0 == "-----BEGIN PGP SIGNATURE-----" { fmt = "pgp" }
-              $0 == "-----BEGIN SSH SIGNATURE-----" { fmt = "ssh" }
-              END { if (fmt == "") fmt = "unsigned"; print fmt }')"
-          fi
-          if [ "$SIG" = pgp ]; then
-            test -f "$RUNNER_TEMP/trusted/allowed_signers.asc" \
-              || { echo "ERROR: tag is PGP-signed but .github/trusted-signers.asc is missing on origin/main"; exit 1; }
-            gpg --batch --import "$RUNNER_TEMP/trusted/allowed_signers.asc"
-          else
-            echo "Tag has no PGP signature block — GPG keyring not required"
-          fi
-
       - name: Verify tag signature
         id: verify
         env:
           TAG: ${{ needs.validate-tag-input.outputs.tag }}
         run: |
           set -euo pipefail
-          if git verify-tag "refs/tags/${TAG}"; then
-            echo "✓ ${TAG} is signed by a key in the trusted-signers allow-list from origin/main"
-            TAG_NAME="$(git cat-file tag "refs/tags/${TAG}" | sed -n '1,/^$/s/^tag //p')"
+          git fetch --no-tags --depth=1 origin main
+          mkdir -p "$RUNNER_TEMP/trusted"
+          git show "origin/main:.github/trusted-signers.asc" > "$RUNNER_TEMP/trusted/keys.asc" \
+            || { echo "ERROR: .github/trusted-signers.asc is missing on origin/main" >&2; exit 1; }
+          test -s "$RUNNER_TEMP/trusted/keys.asc" \
+            || { echo "ERROR: .github/trusted-signers.asc is empty on origin/main" >&2; exit 1; }
+          tag_obj="$(git cat-file tag "refs/tags/${TAG}" 2>/dev/null || true)"
+          if ! grep -qx -- '-----BEGIN PGP SIGNATURE-----' <<< "$tag_obj"; then
+            echo "ERROR: ${TAG} has no PGP signature; unsigned and SSH-signed tags are not accepted" >&2
+            exit 1
+          fi
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --quiet --import "$RUNNER_TEMP/trusted/keys.asc"
+          gpg --batch --with-colons --list-keys \
+            | awk -F: '$1=="pub"{w=1;next} $1=="fpr"&&w{print $10;w=0}' > "$RUNNER_TEMP/trusted/fingerprints"
+          status=0
+          git -c gpg.format=openpgp verify-tag --raw "refs/tags/${TAG}" 2> "$RUNNER_TEMP/trusted/status" || status=$?
+          signer="$(awk '$1=="[GNUPG:]" && $2=="VALIDSIG" {print $NF}' "$RUNNER_TEMP/trusted/status")"
+          if [ "$status" -eq 0 ] \
+            && grep -q '^\[GNUPG:\] GOODSIG ' "$RUNNER_TEMP/trusted/status" \
+            && [ -n "$signer" ] \
+            && grep -qxF "$signer" "$RUNNER_TEMP/trusted/fingerprints"; then
+            echo "✓ ${TAG} is signed by ${signer}, listed in .github/trusted-signers.asc"
+            TAG_NAME="$(printf '%s\n' "$tag_obj" | sed -n '1,/^$/s/^tag //p')"
             if [ -z "${TAG_NAME}" ]; then
               echo "::error::refs/tags/${TAG} has no tag header (not a tag object)"
               exit 1
@@ -286,19 +264,10 @@ jobs:
             exit 0
           fi
           {
-            echo "ERROR: tag ${TAG} is NOT signed by a key in"
-            echo ".github/trusted-signers (SSH) or .github/trusted-signers.asc (PGP), fetched from origin/main."
-            echo ""
-            echo "Signer info for diagnosis:"
-            git cat-file tag "${TAG}" \
-              | grep -E '^(tagger|-----BEGIN|-----END)' \
-              | head -10 >&2 || true
-            echo ""
-            echo "Fix (re-tag with the maintainer's signing key):"
-            echo "  git tag -d ${TAG}"
-            echo "  git push origin :refs/tags/${TAG}"
-            echo "  git tag -s ${TAG} -m 'release: ${TAG#v}'"
-            echo "  git push origin ${TAG}"
+            echo "ERROR: ${TAG} is not signed by a PGP key in .github/trusted-signers.asc (origin/main). Signer: ${signer:-none}"
+            git cat-file tag "refs/tags/${TAG}" | grep -E '^(tagger|-----BEGIN)' || true
+            echo "Fix: git tag -d ${TAG} && git push origin :refs/tags/${TAG}"
+            echo "     git tag -s ${TAG} -m 'release: ${TAG#v}' <commit on main> && git push origin ${TAG}"
           } >&2
           exit 1
 
